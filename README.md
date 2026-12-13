@@ -10,6 +10,8 @@ Use a dedicated Telegram session for the cloud runner, never concurrently from a
 
 Required secrets: TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION, TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN, OPENROUTER_API_KEY, STATE_ENCRYPTION_KEY (base64 32 random bytes). Never commit these values, local report files, snapshots, model requests or model responses. No pull-request trigger uses secrets. State writes target only the state branch, with single-job concurrency.
 
+Optional repository variables (Settings > Secrets and variables > Actions > Variables): OPENROUTER_MODEL (a `:free` model id), OPENROUTER_PROVIDERS (comma-separated provider slugs for `provider.only`), OFFLINE_BUDGET_MINUTES (default 150, keeps the CPU fallback inside the 180-minute job limit). The zero-price, data_collection=deny and ZDR requirements apply to whatever model is configured. Logs show the failure detail only as an HTTP status code or a fixed internal message.
+
 Report source is untrusted. No source instructions execute; inference has no tools or access to the runner. Exact quotes and every chat's coverage are verified before sending. Media are not downloaded or interpreted. Full HTML is escaped and blocks external resources. The brief PDF and full HTML are uploaded only to the configured owner's private bot conversation.
 
 The offline model process receives no Telegram/GitHub/provider secrets, binds only 127.0.0.1, and has its output logs discarded. No model files or private report artifacts are uploaded or cached by Actions. The model-quality workflow uses only public synthetic messages and has no secret environment. See AGENT_ENVIRONMENT.md for the operating contract.

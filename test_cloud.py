@@ -84,6 +84,20 @@ class CloudTests(unittest.TestCase):
             self.assertFalse(body['provider']['allow_fallbacks'])
             self.assertNotIn('tools',body)
 
+    def test_provider_list_comes_from_configuration(self):
+        response={'usage':{'cost':0},'choices':[{'finish_reason':'stop','message':{'content':'{"ok":true}'}}]}
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-key'}),patch('cloud_run.PROVIDERS',['example-zdr']),patch('cloud_run.http_json',return_value=response) as http:
+            cloud_run.free_inference('synthetic')
+            provider=http.call_args.kwargs['body']['provider']
+            self.assertEqual(provider['only'],['example-zdr'])
+            self.assertTrue(provider['zdr']);self.assertFalse(provider['allow_fallbacks'])
+
+    def test_failure_detail_is_status_or_fixed_message_only(self):
+        self.assertEqual(cloud_run.safe_detail(cloud_run.CloudError('HTTP 404')),'HTTP 404')
+        self.assertEqual(cloud_run.safe_detail(cloud_run.CloudError('Inference rejected')),'Inference rejected')
+        self.assertEqual(cloud_run.safe_detail(ValueError('private message text')),'ValueError')
+        self.assertEqual(cloud_run.safe_detail(cloud_run.CloudError('HTTP 404 private')),'CloudError')
+
     def test_nonzero_or_missing_cost_rejected(self):
         for cost in [0.01,None]:
             with patch.dict(os.environ,{'OPENROUTER_API_KEY':'test-key'}),patch('cloud_run.http_json',return_value={'usage':{'cost':cost}}):

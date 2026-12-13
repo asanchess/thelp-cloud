@@ -28,6 +28,11 @@ class OfflineTests(unittest.TestCase):
         model.request=lambda *args,**kwargs:self.fail('No generation request allowed')
         with self.assertRaises(OfflineError):model.infer('test',{},max_tokens=30)
 
+    def test_time_budget_stops_before_a_new_request(self):
+        model=LocalModel(Path('.'),context=4096,budget_seconds=0);model.base='http://127.0.0.1:9'
+        with self.assertRaises(OfflineError) as caught:model.request('/health',None)
+        self.assertEqual(str(caught.exception),'Offline time budget exceeded')
+
     def test_schema_uses_engine_supported_nested_wrapper(self):
         model=LocalModel(Path('.'),context=4096);model.tokens=lambda text:5
         captured=[]
