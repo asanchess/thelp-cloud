@@ -55,8 +55,11 @@ def unpack(archive,target):
             destination.chmod(source.mode&0o755)
 
 class LocalModel:
-    def __init__(self,folder,context=16384):
+    def __init__(self,folder,context=16384,budget_seconds=None):
         self.folder=Path(folder);self.context=context;self.process=None;self.timings=[]
+        # Stop cleanly, with saved diagnostics, before the job's 180-minute limit cancels the run.
+        if budget_seconds is None:budget_seconds=int(os.environ.get('OFFLINE_BUDGET_MINUTES','150'))*60
+        self.deadline=time.monotonic()+budget_seconds
     def __enter__(self):
         try:
             self.folder.mkdir(parents=True,exist_ok=True)
@@ -92,6 +95,9 @@ class LocalModel:
             try:self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
     def request(self,path,body,timeout=900):
+        remaining=self.deadline-time.monotonic()
+        if remaining<=5:raise OfflineError('Offline time budget exceeded')
+        timeout=min(timeout,remaining)
         payload=json.dumps(body,ensure_ascii=False).encode() if body is not None else None
         request=urllib.request.Request(self.base+path,data=payload,headers={'Content-Type':'application/json'})
         try:
