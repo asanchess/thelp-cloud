@@ -25,8 +25,9 @@ from cloud_bot import Bot, OWNER_ID
 
 # Repository variables let the owner switch the free model/provider without a code change.
 # The :free suffix, zero price, data_collection=deny and ZDR checks below still apply.
-MODEL=os.environ.get('OPENROUTER_MODEL','').strip() or 'xingchen-agi/xing4.0-29b-a4b:free'
-PROVIDERS=[p.strip() for p in os.environ.get('OPENROUTER_PROVIDERS','').split(',') if p.strip()] or ['phala']
+# Default: Muse Ember 1.1 free on Google Vertex (the previous free model stopped being served on 2026-11-10).
+MODEL=os.environ.get('OPENROUTER_MODEL','').strip() or 'meta/muse-ember-1.1:free'
+PROVIDERS=[p.strip() for p in os.environ.get('OPENROUTER_PROVIDERS','').split(',') if p.strip()] or ['google-vertex']
 ROOT=Path(__file__).resolve().parent
 
 
