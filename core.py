@@ -72,10 +72,32 @@ class Store:
         return True
 
 
-async def collect(client, store, since, cutoff):
+def message_urls(message):
+    """Links a post really carries: visible URLs, hidden text links and URL buttons.
+
+    Collected by trusted code so a model never has to (and never can) invent a link.
+    """
+    urls=[]
+    try:
+        for entity,text in message.get_entities_text() or []:
+            name=type(entity).__name__
+            if name=='MessageEntityTextUrl' and getattr(entity,'url',None):urls.append(entity.url)
+            elif name=='MessageEntityUrl' and text:urls.append(text)
+    except Exception:
+        pass
+    markup=getattr(message,'reply_markup',None)
+    for row in getattr(markup,'rows',None) or []:
+        for button in getattr(row,'buttons',None) or []:
+            url=getattr(button,'url',None)
+            if isinstance(url,str) and url:urls.append(url)
+    return list(dict.fromkeys(u.strip() for u in urls if isinstance(u,str) and u.strip()))[:20]
+
+
+async def collect(client, store, since, cutoff, skip_ids=()):
     """Collect exactly [since, cutoff) using Telegram's exclusive offset_date.
 
     Caller serializes collect and ack across processes. No partial snapshot on failure.
+    skip_ids: dialogs never collected (the report's own delivery bot).
     """
     existing = store.pending()
     if existing:
@@ -83,8 +105,11 @@ async def collect(client, store, since, cutoff):
     stamp(since); stamp(cutoff)
     if since >= cutoff:
         raise ValueError('Start must precede cutoff')
+    skip=set(skip_ids)
     items = []
     async for dialog in client.iter_dialogs(limit=None):
+        if dialog.id in skip:
+            continue
         if dialog.is_user:
             kind = 'private'
         elif dialog.is_group:
@@ -93,6 +118,9 @@ async def collect(client, store, since, cutoff):
             kind = 'channel'
         else:
             raise RuntimeError('Unknown dialog type')
+        entity=getattr(dialog,'entity',None)
+        username=getattr(entity,'username',None) if kind=='channel' else None
+        is_bot=bool(getattr(entity,'bot',False)) if kind=='private' else False
         async for message in client.iter_messages(dialog, limit=None, offset_date=cutoff):
             if message.date is None:
                 raise RuntimeError('Message without timestamp')
@@ -102,8 +130,11 @@ async def collect(client, store, since, cutoff):
             if when < since:
                 break
             items.append({'chat_id':dialog.id, 'chat_title':dialog.name or '', 'chat_type':kind,
+                'chat_username':username if isinstance(username,str) else None, 'is_bot':is_bot,
                 'message_id':message.id, 'timestamp':stamp(when), 'text':message.message or '',
                 'outgoing':bool(message.out), 'reply_to_message_id':message.reply_to_msg_id,
+                'mentioned':bool(getattr(message,'mentioned',False)),
+                'urls':message_urls(message) if kind=='channel' else [],
                 'sender_id':message.sender_id if kind == 'group' else None})
     items.sort(key=lambda x:(x['timestamp'],x['chat_id'],x['message_id']))
     return store.save(since, cutoff, items)
