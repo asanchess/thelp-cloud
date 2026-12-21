@@ -1,5 +1,5 @@
 """Portable owner-only bot transport. All credentials come from environment secrets."""
-import html,json,os,re,urllib.error,urllib.parse,urllib.request,uuid
+import json,os,urllib.error,urllib.parse,urllib.request,uuid
 from pathlib import Path
 OWNER_ID=int(os.environ.get('TELEGRAM_OWNER_ID','0'))
 class DeliveryError(RuntimeError):pass
@@ -45,28 +45,10 @@ class Bot:
             raise DeliveryError('Unexpected delivery recipient')
         return result
 
-    def summary(self, data):
-        esc=html.escape
-        def fit(value,budget):
-            output=[];size=0
-            for char in str(value):
-                encoded=esc(char)
-                if size+len(encoded)>budget:return ''.join(output)+'…'
-                output.append(encoded);size+=len(encoded)
-            return ''.join(output)
-        lines=[f'<b>THelp · {esc(data["date"])}</b>',f'<b>{fit(data["title"],180)}</b>','']
-        for n,h in enumerate(data['highlights'][:4],1):
-            item=[f'<b>{n}. {fit(h["title"],160)}</b>',fit(h['summary'],480),f'<i>Где:</i> {fit(h["where"],120)}',f'<i>Когда:</i> {fit(h["when"],120)}','']
-            if len('\n'.join(lines+item))>3600:break
-            lines.extend(item)
-        lines.append('Краткий PDF и подробный HTML — в следующих файлах. В HTML нажми «Подробный отчёт».')
-        text='\n'.join(lines)
-        if len(text)>3900:
+    def send_text(self,text):
+        if not isinstance(text,str) or not text.strip() or len(text)>4000:
             raise DeliveryError('Summary exceeds safe message length')
-        return text
-
-    def send_summary(self,data):
-        return self.call('sendMessage',{'chat_id':OWNER_ID,'text':self.summary(data),'parse_mode':'HTML','disable_web_page_preview':'true'})
+        return self.call('sendMessage',{'chat_id':OWNER_ID,'text':text,'parse_mode':'HTML','disable_web_page_preview':'true'})
 
     def send_file(self,path,caption):
         path=Path(path)

@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       smoke:
-        description: 'Cloud collection/PDF/delivery check without AI'
+        description: 'Cloud collection and delivery check without AI'
         type: boolean
         default: false
       report_day:
@@ -23,6 +23,11 @@ permissions:
 concurrency:
   group: private-daily-telegram-report
   cancel-in-progress: false
+# Each phase gets only the secrets it needs. Phases share the runner's temporary folder,
+# which is deleted with the runner; nothing is uploaded, cached or committed.
+env:
+  REPORT_DAY: ${{ inputs.report_day || '' }}
+  INPUT_SMOKE: ${{ inputs.smoke || 'false' }}
 jobs:
   report:
     runs-on: ubuntu-latest
@@ -35,12 +40,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install runtime
-        run: |
-          python -m pip install --disable-pip-version-check -r requirements.txt
-          python -m playwright install --with-deps chromium
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
       - name: Validate code with synthetic data
-        run: python -m unittest test_cloud test_offline test_reporting -q
-      - name: Collect, verify, render and deliver privately
+        run: python -m unittest test_cloud test_offline test_digest -q
+      - name: Collect Telegram (channels and chats kept apart)
         if: ${{ !inputs.checks_only }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,12 +52,35 @@ jobs:
           TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-          INPUT_SMOKE: ${{ inputs.smoke || 'false' }}
-          REPORT_DAY: ${{ inputs.report_day || '' }}
+        run: python cloud_run.py --phase collect ${REPORT_DAY:+--date "$REPORT_DAY"}
+      - name: Channels with a free cloud model (public posts only)
+        if: ${{ !inputs.checks_only && inputs.smoke != true }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+        run: python cloud_run.py --phase channels ${REPORT_DAY:+--date "$REPORT_DAY"}
+      - name: Check links (no secrets)
+        if: ${{ !inputs.checks_only && inputs.smoke != true }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python cloud_run.py --phase links ${REPORT_DAY:+--date "$REPORT_DAY"}
+      - name: Chats with the local model on this runner (no secrets)
+        if: ${{ !inputs.checks_only && inputs.smoke != true }}
+        continue-on-error: true
+        timeout-minutes: 100
+        env:
+          OFFLINE_BUDGET_MINUTES: ${{ vars.OFFLINE_BUDGET_MINUTES || '75' }}
+        run: python cloud_run.py --phase chats ${REPORT_DAY:+--date "$REPORT_DAY"}
+      - name: Deliver to the owner only
+        if: ${{ !inputs.checks_only }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: |
-          args=()
+          args=(--phase deliver)
           if [ "$INPUT_SMOKE" = "true" ]; then args+=(--smoke); fi
           if [ -n "$REPORT_DAY" ]; then args+=(--date "$REPORT_DAY"); fi
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then args+=(--wait); fi

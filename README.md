@@ -1,15 +1,28 @@
-# Private daily Telegram report engine
+# Private daily Telegram digest (v2)
 
-Generic public source; no Telegram messages, user identifiers, report artifacts or credentials are stored in this repository. Telegram and model credentials live only in encrypted GitHub Actions secrets. The state branch contains AES-256-GCM encrypted delivery receipts, never transcripts or reports. Decryption key is a separate repository secret. Logs contain status codes only.
+Generic public source; no Telegram messages, user identifiers, report artifacts or credentials are stored in this repository. Telegram and model credentials live only in encrypted GitHub Actions secrets. The state branch contains AES-256-GCM encrypted delivery receipts and counts, never transcripts or reports. Logs contain phase names and fixed reasons only.
 
-Runs on standard GitHub-hosted Ubuntu runners. No paid runners, inference models, automatic top-ups or paid fallbacks. External inference uses only a fixed :free model through Phala, data_collection=deny, ZDR required, and max_price=0. If inference or validation fails, a pinned Apache-2.0 Qwen3-4B model runs directly on the same ephemeral runner via a checksum-verified llama.cpp engine. Input is processed in bounded batches, then a critical editor forms the short edition using complete selected conversations. Raw source-only substitutes and intermediate bot status messages are disabled. Every delivered edition must pass AI analysis and source checks. If both AI paths fail, the run records encrypted diagnostics and fails for a later retry, without a fake report. GitHub schedules may be delayed and may need reactivation after repository inactivity.
+## What it does
 
-Daily trigger 03:37 UTC prepares yesterday's local day (UTC+5) and waits until 05:00 UTC to deliver. Recovery trigger 07:17 UTC retries undelivered editions. CPU inference may take longer; late starts deliver after preparation, exact 10:00 local delivery is not guaranteed. Manual smoke is explicitly a technical check, not a report. Reruns skip confirmed AI delivery parts; a prior source-only edition is archived before its AI replacement. Uncertain network results require manual reconciliation. No historical local checkpoint is modified.
+Every morning it reads the previous local day (UTC+5) from the owner's Telegram account and sends the owner, through the delivery bot, a short message and a detailed HTML file:
 
-Use a dedicated Telegram session for the cloud runner, never concurrently from a local client. A bot token cannot read the owner's private chat history. Revoked or expired user authorization requires a new interactive login; failures are reported distinctly to the owner. No code can bypass Telegram authorization.
+- **Channels** (public posts): the most interesting items, with "халява" (free access, trials, promo codes, credits) first. Reposts of the same news are folded together.
+- **Link check** for every shown item: does the site open, is it the brand's official domain, is it a lookalike or punycode domain, does the page ask for a wallet, seed phrase or card, does it say the offer has ended. This is evidence, not a guarantee.
+- **Chats**: who is waiting for a reply (built by code, no model), and a local-model review of what concerns the owner.
 
-Required secrets: TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION, TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN, OPENROUTER_API_KEY, STATE_ENCRYPTION_KEY (base64 32 random bytes). Never commit these values, local report files, snapshots, model requests or model responses. No pull-request trigger uses secrets. State writes target only the state branch, with single-job concurrency.
+## Privacy split
 
-Report source is untrusted. No source instructions execute; inference has no tools or access to the runner. Exact quotes and every chat's coverage are verified before sending. Media are not downloaded or interpreted. Full HTML is escaped and blocks external resources. The brief PDF and full HTML are uploaded only to the configured owner's private bot conversation.
+- Channel posts are public, so only they go to an external model: OpenRouter's free models (`openrouter/free` by default, or the repository variable `OPENROUTER_MODEL` with a `:free` id). Zero price is enforced and checked in every response; a paid route fails the run.
+- Private dialogs and groups never leave the runner. Only trusted code and the pinned Qwen3-4B model (llama.cpp, checksum-verified, loopback only, no secrets in its environment) read them. In groups, only the owner's own messages, mentions of him and replies to him, with two messages of context, are given to the model; other group chatter is only counted.
+- Phases run as separate workflow steps with only the secrets each needs: collect (Telegram), channels (OpenRouter key, reads only the channel file), links (no secrets), chats (no secrets), deliver (bot token, state key). They share only the runner's temporary folder, which is deleted with the runner.
+- Telegram content is untrusted data. Model output is accepted only as schema-valid JSON; every item must cite real collected posts; links shown are the ones collected from the posts by code, never written by a model.
 
-The offline model process receives no Telegram/GitHub/provider secrets, binds only 127.0.0.1, and has its output logs discarded. No model files or private report artifacts are uploaded or cached by Actions. The model-quality workflow uses only public synthetic messages and has no secret environment. See AGENT_ENVIRONMENT.md for the operating contract.
+## Schedule and delivery
+
+Daily trigger 03:37 UTC prepares yesterday and waits until 10:00 local to deliver; recovery trigger 07:17 UTC retries an undelivered day. If the channel model fails, nothing is sent and the recovery run retries. If the link check or the local chat review fails or runs out of time (`OFFLINE_BUDGET_MINUTES`, default 75), the digest is still delivered and says so. Delivery saves `sending` before and `sent` after each part and never blindly repeats an uncertain send.
+
+Use a dedicated Telegram session for the cloud runner, never concurrently from a local client. A bot token cannot read the owner's history. An expired session needs a new interactive login.
+
+Required secrets: TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION, TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN, OPENROUTER_API_KEY, STATE_ENCRYPTION_KEY (base64 32 random bytes). Optional repository variables: OPENROUTER_MODEL, OFFLINE_BUDGET_MINUTES.
+
+Tests: `python -m unittest test_cloud test_offline test_digest -q`. See AGENT_ENVIRONMENT.md for the operating contract.

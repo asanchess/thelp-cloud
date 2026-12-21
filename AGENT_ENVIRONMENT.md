@@ -2,16 +2,22 @@
 
 ## Objective
 
-Produce one useful Russian AI-reviewed daily Telegram edition: short message, short PDF, detailed self-contained HTML. Identify what happened, in which conversation, when, what is agreed, what is only proposed, and which actions remain relevant now. Prefer personal commitments, study, work/projects and deadlines over advertising and news volume.
+Produce one useful Russian daily Telegram digest: a short owner-only message and a detailed self-contained HTML file. From channels: the most interesting AI news, tools and free offers ("халява"), with links checked before they are shown. From chats: who is waiting for a reply and what concerns the owner. Prefer real value over volume; advertising stays out of the message.
 
 ## Execution
 
 - Standard public GitHub Ubuntu x64 runner; no owner PC dependency, paid runner, external storage artifact or paid inference fallback.
 - Report window: previous calendar day, UTC+5 / Asia/Qyzylorda. Prepare 08:37 local, target delivery 10:00, recovery 12:17. Scheduled execution can be delayed; deliver a ready AI edition later, never pretend the timestamp was met.
-- Send no interim bot statuses or source-only substitutes. If AI fails, record safe encrypted diagnostics and fail for retry.
+- Send no interim bot statuses. If the channel model fails, deliver nothing and fail for retry. If link checks or the local chat review fail, deliver the rest and say what is missing.
 - Only the configured Telegram owner is a valid recipient. Read from a dedicated authorized user session; the delivery bot token cannot read the owner's history. Never run this session concurrently on a local client.
 
 ## AI routing and privacy
+
+- v2 split: public channel posts may go to a strictly free external model (zero price checked per response). Private dialogs and groups go only to trusted code and the local model on the runner, never to any external model. In groups only messages involving the owner (plus two messages of context) reach the model.
+- Phases are separate workflow steps; each gets only its own secrets. The channel phase never opens the chats file. Link checking and the local model run with no secrets.
+- Links shown to the owner come from the collected posts (text links, URL entities, URL buttons), never from model text. Risky or dead links are shown as plain text, not as links.
+
+Earlier contract, still valid for the local chat review:
 
 - Primary external route: configured strictly free model, approved provider, data_collection=deny, ZDR required, paid fallbacks disabled.
 - Offline fallback: pinned Qwen3-4B GGUF and llama.cpp CPU engine, verified SHA256. Local inference binds only loopback; child environment excludes provider, GitHub and Telegram secrets. No public inference server.
@@ -34,10 +40,10 @@ Produce one useful Russian AI-reviewed daily Telegram edition: short message, sh
 - AES-256-GCM state contains delivery receipts, safe diagnostics and collection counts, never transcripts/report bodies. Encryption key is separate from state.
 - Save `sending` before each send and `sent` with returned message id afterward. Skip confirmed parts. Stop on uncertain results; never blindly repeat.
 - A formerly delivered source-only edition may be replaced once by a verified AI edition, retaining its old receipts. Mark the new attempt before sending, preventing replacement loops after partial delivery.
-- Passing unit tests or receiving a technical PDF does not prove live AI-report delivery. Acceptance requires successful cloud execution and owner-only Telegram receipts for an actual AI edition.
+- Passing unit tests or receiving a technical check message does not prove live AI-report delivery. Acceptance requires successful cloud execution and owner-only Telegram receipts for an actual AI edition.
 
 ## Gates
 
-`python -m unittest test_cloud test_offline test_reporting -q`
+`python -m unittest test_cloud test_offline test_digest -q`
 
 `model-check.yml` verifies synthetic model behavior without secrets. Real daily execution logs stages only. Review runtime changes independently; do not claim a report complete while source validation or AI review failed.

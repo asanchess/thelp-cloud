@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import os
+import time
 from report_analysis import LOCAL,sanitized_rows,verify_content
 from offline_llm import LocalModel,OfflineError
 
@@ -225,16 +226,18 @@ def ground_explicit_times(result,sources,allowed):
             item['when']='Точное время не подтверждено текстом источника; требуется сверка'
     return output
 
-def analyze_offline(day,raw_rows,folder,model=None,max_chars=24000):
+def analyze_offline(day,raw_rows,folder,model=None,max_chars=24000,deadline=None):
     from cloud_run import analyze
     clean=sanitized_rows(raw_rows)
     # Preserve only known collection metadata for ranking; never change source text.
     kinds={(r['chat_id'],r['message_id']):r.get('chat_type') for r in raw_rows}
     for row in clean:row['chat_type']=kinds[(row['chat_id'],row['message_id'])]
     if model is None:
-        with LocalModel(Path(folder)/'offline-model',context=32768) as instance:return analyze_offline(day,raw_rows,folder,instance,max_chars)
+        with LocalModel(Path(folder)/'offline-model',context=32768) as instance:return analyze_offline(day,raw_rows,folder,instance,max_chars,deadline)
     queue=list(batches(clean,max_chars));parts=[];history=collections.defaultdict(list)
     while queue:
+        # Stop cleanly so the rest of the digest is still delivered on time.
+        if deadline is not None and time.monotonic()>deadline:raise OfflineError('Offline time budget exceeded')
         batch=queue.pop(0)
         note='\nДля этой части: до 3 главных пунктов, до 3 действий, до 3 коротких тематических разделов; до 450 русских слов без источников и сводок чатов. Сводка каждого чата — одно короткое предложение. Меньше допустимо, не раздувай тихие чаты.\nКонтекст предыдущих частей (не независимый источник; ссылайся только на сообщения текущей части):\n'+json.dumps({cid:texts[-1] for cid,texts in history.items() if cid in {r['chat_id'] for r in batch}},ensure_ascii=False)
         try:
@@ -253,4 +256,5 @@ def analyze_offline(day,raw_rows,folder,model=None,max_chars=24000):
     if not parts:
         # No messages still receive an AI editorial pass over the empty evidence set.
         parts=[{'sources':[],'_chat_summaries':[],'sections':[],'highlights':[],'actions':[]}]
+    if deadline is not None and time.monotonic()>deadline:raise OfflineError('Offline time budget exceeded')
     return finalize(day,clean,parts,model)
