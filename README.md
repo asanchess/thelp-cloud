@@ -1,6 +1,6 @@
 # Private daily Telegram digest (v2)
 
-Generic public source; no Telegram messages, user identifiers, report artifacts or credentials are stored in this repository. Telegram and model credentials live only in encrypted GitHub Actions secrets. The state branch contains AES-256-GCM encrypted delivery receipts and counts, never transcripts or reports. Logs contain phase names and fixed reasons only.
+Generic public source; no Telegram messages, user identifiers, report artifacts or credentials are stored in this repository. Telegram and model credentials live only in encrypted GitHub Actions secrets. The state branch contains AES-256-GCM encrypted delivery receipts and counts, never transcripts or reports. Logs contain phase names and fixed reasons only (a fixed list of this code's own error messages and model finish reasons), never message text or model output.
 
 ## What it does
 
@@ -13,7 +13,7 @@ Every morning it reads the previous local day (UTC+5) from the owner's Telegram 
 ## Privacy split
 
 - Channel posts are public, so only they go to an external model: OpenRouter's free models (`openrouter/free` by default, or the repository variable `OPENROUTER_MODEL` with a `:free` id). Zero price is enforced and checked in every response; a paid route fails the run.
-- Private dialogs and groups never leave the runner. Only trusted code and the pinned Qwen3-4B model (llama.cpp, checksum-verified, loopback only, no secrets in its environment) read them. In groups, only the owner's own messages, mentions of him and replies to him, with two messages of context, are given to the model; other group chatter is only counted.
+- Private dialogs and groups never leave the runner. Only trusted code and the pinned Qwen3-4B model (llama.cpp, checksum-verified, loopback only, no secrets in its environment) read them. The model reads them in small parts with short answers so each request fits a CPU runner; private people first, then groups, then bots. A part that cannot finish in time is skipped and counted, never guessed. In groups, only the owner's own messages, mentions of him and replies to him, with two messages of context, are given to the model; other group chatter is only counted.
 - Phases run as separate workflow steps with only the secrets each needs: collect (Telegram), channels (OpenRouter key, reads only the channel file), links (no secrets), chats (no secrets), deliver (bot token, state key). They share only the runner's temporary folder, which is deleted with the runner.
 - Telegram content is untrusted data. Model output is accepted only as schema-valid JSON; every item must cite real collected posts; links shown are the ones collected from the posts by code, never written by a model.
 

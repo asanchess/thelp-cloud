@@ -190,6 +190,81 @@ class Rendering(unittest.TestCase):
         self.assertNotIn('AD',text);self.assertNotIn('LOW',text)
 
 
+class Robustness(unittest.TestCase):
+    def test_failed_channel_batch_is_split_not_whole_day_lost(self):
+        posts=[row(-1001,i,'05:00',f'Пост номер {i} про новую модель и её бесплатный доступ для разработчиков') for i in range(1,17)]
+        calls=[]
+        def fake(prompt,schema):
+            keys=schema['properties']['items']['items']['properties']['evidence']['items']['enum']
+            calls.append(len(keys))
+            if len(keys)>8:raise cloud_run.CloudError('Incomplete model output: length')
+            return {'items':[{'title':'t'+keys[0],'summary':'s','category':'ai_news','interest':3,'why':'w','evidence':[keys[0]]}]},'m:free'
+        result=digest.analyze_channels(DAY,posts,inference=fake,sleep=lambda s:None)
+        self.assertEqual(calls[:2],[16,16])
+        self.assertEqual(len(result['items']),2)
+        self.assertEqual(result['stats']['unanalyzed_posts'],0)
+
+    def test_all_channel_failures_fail_the_phase(self):
+        def broken(prompt,schema):raise cloud_run.CloudError('Incomplete model output: length')
+        with self.assertRaises(digest.DigestError):
+            digest.analyze_channels(DAY,[row(-1001,1,'05:00','Пост про новую модель и бесплатный доступ к ней')],inference=broken,sleep=lambda s:None)
+
+    def test_finish_reason_is_reported_but_never_free_text(self):
+        response={'model':'m:free','usage':{'cost':0},'choices':[{'finish_reason':'length','message':{'content':''}}]}
+        with patch.dict(os.environ,{'OPENROUTER_API_KEY':'k','OPENROUTER_MODEL':''}),patch('digest.http_post',return_value=response):
+            with self.assertRaises(cloud_run.CloudError) as ctx:digest.cloud_inference('x',digest.channel_schema(['p1']))
+        self.assertEqual(digest.safe_reason(ctx.exception),'Incomplete model output: length')
+        self.assertEqual(digest.safe_reason(RuntimeError('Привет из личного чата')),'RuntimeError')
+        self.assertEqual(digest.safe_reason(cloud_run.CloudError('Incomplete model output: секрет')),'CloudError')
+
+    def test_chat_failure_logs_fixed_reason_only(self):
+        import io,contextlib
+        from offline_llm import OfflineError
+        def broken(*a,**k):raise OfflineError('Local model request failed')
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result=digest.analyze_chats(DAY,[row(5,1,'05:00','личный текст','private')],'/tmp',budget_minutes=1,analyzer=broken)
+        line=json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(line['reason'],'Local model request failed')
+        self.assertNotIn('личный',out.getvalue())
+        self.assertIn('не хватило времени',result['note'])
+
+    def test_light_chat_review_splits_slow_parts_and_counts_skips(self):
+        import offline_report
+        from offline_llm import OfflineError
+        rows=[row(5,i,f'05:{i:02d}',f'Сообщение {i}: встретимся завтра в 18:00 у библиотеки','private',title='Друг') for i in range(1,9)]
+        class Model:
+            def __init__(self):self.calls=0
+            def infer(self,prompt,schema,max_tokens=0,timeout=900):
+                self.calls+=1
+                keys=schema['properties']['sources']['items']['enum']
+                if len(keys)>2:raise OfflineError('Local model request failed')
+                chats=list(schema['properties']['chat_summaries']['required'])
+                return {'title':'t','subtitle':'s','highlights':[{'title':'Встреча','summary':'Договорились','category':'личное','urgency':'medium','when':'Срок не указан','where':'Друг','evidence':[keys[0]]}],
+                        'actions':[],'sections':[],'chat_summaries':{c:'кратко' for c in chats},'sources':[keys[0]]}
+        model=Model()
+        data=offline_report.analyze_chats_light(DAY,rows,'/tmp',model=model,max_chars=100000)
+        self.assertEqual(data['parts'],4)
+        self.assertEqual(data['skipped'],0)
+        self.assertTrue(all(s['quote'].startswith('Сообщение') for s in data['sources']))
+        self.assertEqual(data['reasons'],{'Local model request failed':3})
+
+    def test_light_chat_review_stops_at_deadline(self):
+        import offline_report,time
+        rows=[row(5,1,'05:00','текст','private')]
+        class Model:
+            def infer(self,*a,**k):raise AssertionError('no request after the deadline')
+        data_error=None
+        try:offline_report.analyze_chats_light(DAY,rows,'/tmp',model=Model(),deadline=time.monotonic()-1)
+        except Exception as exc:data_error=exc
+        self.assertEqual(str(data_error),'Offline time budget exceeded')
+
+    def test_private_people_come_before_groups_and_bots(self):
+        import offline_report
+        rows=[row(-9,1,'05:00','g','group'),row(7,2,'05:01','b','private',is_bot=True),row(5,3,'05:02','p','private')]
+        self.assertEqual([r['chat_id'] for r in offline_report.chat_order(rows)],[5,-9,7])
+
+
 class Collection(unittest.TestCase):
     def test_collect_keeps_links_skips_delivery_bot_and_marks_kinds(self):
         import asyncio,tempfile,types
