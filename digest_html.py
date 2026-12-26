@@ -145,6 +145,8 @@ def render_html(data):
         body.append(f'<h2>Остальное из каналов ({len(rest)})</h2><details><summary>Показать</summary>')
         body.extend(item_html(i) for i in rest)
         body.append('</details>')
+    if ch['stats'].get('unanalyzed_posts'):
+        body.append(f'<p class="muted">Модель не смогла разобрать {int(ch["stats"]["unanalyzed_posts"])} постов каналов; в отчёт они не попали.</p>')
     for note in data.get('notes',[]):body.append(f'<p class="muted">{esc(note)}</p>')
     models=', '.join(ch.get('models') or []) or 'нет'
     body.append(f'<p class="muted">Каналы разобрала бесплатная модель ({esc(models)}). Посты каналов публичные. Медиа не распознавались.</p>')

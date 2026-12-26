@@ -329,7 +329,8 @@ def main():
         if args.phase=='deliver':phase_deliver(day,work,args.wait,args.smoke)
         else:PHASES[args.phase](day,work)
     except Exception as exc:
-        reason=str(exc) if str(exc) in SAFE_REASONS or (str(exc).startswith('HTTP ') and str(exc)[5:].isdigit()) else type(exc).__name__
+        from digest import safe_reason
+        reason=str(exc) if str(exc) in SAFE_REASONS else safe_reason(exc)
         # Logs carry only the phase and a fixed reason, never message content or model output.
         print(json.dumps({'ok':False,'phase':args.phase,'reason':reason}))
         raise SystemExit(1)

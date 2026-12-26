@@ -12,7 +12,7 @@ from offline_llm import LocalModel,OfflineError
 
 ROOT=Path(__file__).resolve().parent
 
-def batch_inference(model,rows,max_tokens=3000):
+def batch_inference(model,rows,max_tokens=3000,limit=3,sections=3,timeout=None):
     """Bind chat coverage and source identifiers in the grammar, not model memory."""
     schema=json.loads((ROOT/'daily_analysis.schema.json').read_text(encoding='utf-8'))
     chats=list(dict.fromkeys(str(r['chat_id']) for r in rows))
@@ -20,16 +20,16 @@ def batch_inference(model,rows,max_tokens=3000):
     schema['properties']['chat_summaries']={'type':'object','properties':{cid:{'type':'string'} for cid in chats},'required':chats,'additionalProperties':False}
     schema['properties']['sources']={'type':'array','items':{'type':'string','enum':list(sources)}} if sources else {'type':'array','maxItems':0,'items':{'type':'string'}}
     for field in ('highlights','actions'):
-        schema['properties'][field]['maxItems']=3 if sources else 0
+        schema['properties'][field]['maxItems']=limit if sources else 0
         schema['properties'][field]['items']['properties']['evidence']={'type':'array','items':{'type':'string','enum':list(sources)},'minItems':1} if sources else {'type':'array','items':{'type':'string'},'maxItems':0}
-    schema['properties']['sections']['maxItems']=3
+    schema['properties']['sections']['maxItems']=sections
     index=[[key,r['chat_id'],r['message_id']] for key,r in sources.items()]
     suffix=('\nTRUSTED SERIALIZATION OVERRIDE: sources is an array of existing source KEY STRINGS, not source objects. '
         'chat_summaries is an OBJECT: each required chat-id key maps to one Russian summary string, not an array. '
         'Every evidence array uses keys from SOURCE_KEY_INDEX, an array of [key, chat_id, message_id]. Other report fields retain their usual shape. '
         'Summarize every chat, including empty media and advertising. Never invent citations.\nSOURCE_KEY_INDEX: '+json.dumps(index))
     def infer(prompt):
-        result=model.infer(prompt+suffix,schema,max_tokens=max_tokens)
+        result=model.infer(prompt+suffix,schema,max_tokens=max_tokens,**({'timeout':timeout()} if timeout else {}))
         used=set(result['sources'])
         used.update(key for item in result['highlights']+result['actions'] for key in item['evidence'])
         # References in prose must also resolve; no fabricated bracketed identifiers.
@@ -258,3 +258,57 @@ def analyze_offline(day,raw_rows,folder,model=None,max_chars=24000,deadline=None
         parts=[{'sources':[],'_chat_summaries':[],'sections':[],'highlights':[],'actions':[]}]
     if deadline is not None and time.monotonic()>deadline:raise OfflineError('Offline time budget exceeded')
     return finalize(day,clean,parts,model)
+
+
+PRIORITY={'high':0,'medium':1,'low':2}
+
+
+def chat_order(rows):
+    """Private people first, then groups, then bots: the most personal chats get the time budget."""
+    rank={}
+    for r in rows:
+        kind=r.get('chat_type');rank.setdefault(r['chat_id'],0 if kind=='private' and not r.get('is_bot') else 1 if kind=='group' else 2)
+    first={}
+    for i,r in enumerate(rows):first.setdefault(r['chat_id'],i)
+    return sorted(rows,key=lambda r:(rank[r['chat_id']],first[r['chat_id']],r['timestamp'],r['message_id']))
+
+
+def analyze_chats_light(day,raw_rows,folder,model=None,deadline=None,max_chars=7000):
+    """Bounded local review for the v2 digest.
+
+    Small parts with short answers so every request fits on a CPU runner, and no second editorial
+    pass: parts are combined by code. A part that cannot finish is skipped and counted, never invented.
+    """
+    from cloud_run import analyze
+    if model is None:
+        with LocalModel(Path(folder)/'offline-model',context=16384) as instance:
+            return analyze_chats_light(day,raw_rows,folder,instance,deadline,max_chars)
+    clean=sanitized_rows(chat_order(raw_rows))
+    def remaining():
+        return 900 if deadline is None else min(900,deadline-time.monotonic())
+    queue=list(batches(clean,max_chars));parts=[];skipped=0;reasons=collections.Counter()
+    while queue:
+        if deadline is not None and time.monotonic()>deadline:
+            skipped+=sum(len(b) for b in queue);reasons['Offline time budget exceeded']+=1;break
+        batch=queue.pop(0)
+        note='\nДля этой части: до 2 главных пунктов и до 2 действий, только если есть что-то важное для владельца; sections пустой массив. Сводка каждого чата — одно короткое предложение. Пиши кратко.\n'
+        try:
+            part=analyze(day,batch,inference=batch_inference(model,batch,max_tokens=1500,limit=2,sections=0,timeout=remaining),context_note=note,review=False)
+        except (OfflineError,ValueError) as exc:
+            reasons[str(exc)]+=1
+            if str(exc)=='Offline time budget exceeded':
+                skipped+=len(batch)+sum(len(b) for b in queue);break
+            if len(batch)>1:
+                middle=len(batch)//2;queue[0:0]=[batch[:middle],batch[middle:]];continue
+            skipped+=1;continue
+        parts.append(namespace(part,'b'+str(len(parts)+1)+'_'))
+        print(json.dumps({'stage':'chat_part_done'}),flush=True)
+    if clean and not parts:raise OfflineError(reasons.most_common(1)[0][0] if reasons else 'Local model request failed')
+    delivery=effective_delivery(day,dt.datetime.now(LOCAL))
+    combined={'highlights':[h for p in parts for h in p['highlights']],'actions':[a for p in parts for a in p['actions']],'sections':[]}
+    combined=remove_expired_actions(combined,delivery)
+    combined['highlights'].sort(key=lambda h:PRIORITY.get(h.get('urgency'),2))
+    combined['actions'].sort(key=lambda a:PRIORITY.get(a.get('priority'),2))
+    return {'title':'Разбор чатов','subtitle':'','highlights':combined['highlights'][:8],'actions':combined['actions'][:8],
+            'sections':combined['sections'],'sources':[s for p in parts for s in p['sources']],
+            'skipped':skipped,'reasons':dict(reasons),'parts':len(parts)}
