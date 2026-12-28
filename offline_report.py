@@ -273,7 +273,7 @@ def chat_order(rows):
     return sorted(rows,key=lambda r:(rank[r['chat_id']],first[r['chat_id']],r['timestamp'],r['message_id']))
 
 
-def analyze_chats_light(day,raw_rows,folder,model=None,deadline=None,max_chars=7000):
+def analyze_chats_light(day,raw_rows,folder,model=None,deadline=None,max_chars=4000):
     """Bounded local review for the v2 digest.
 
     Small parts with short answers so every request fits on a CPU runner, and no second editorial
@@ -285,7 +285,7 @@ def analyze_chats_light(day,raw_rows,folder,model=None,deadline=None,max_chars=7
             return analyze_chats_light(day,raw_rows,folder,instance,deadline,max_chars)
     clean=sanitized_rows(chat_order(raw_rows))
     def remaining():
-        return 900 if deadline is None else min(900,deadline-time.monotonic())
+        return 420 if deadline is None else min(420,deadline-time.monotonic())
     queue=list(batches(clean,max_chars));parts=[];skipped=0;reasons=collections.Counter()
     while queue:
         if deadline is not None and time.monotonic()>deadline:
@@ -293,7 +293,7 @@ def analyze_chats_light(day,raw_rows,folder,model=None,deadline=None,max_chars=7
         batch=queue.pop(0)
         note='\nДля этой части: до 2 главных пунктов и до 2 действий, только если есть что-то важное для владельца; sections пустой массив. Сводка каждого чата — одно короткое предложение. Пиши кратко.\n'
         try:
-            part=analyze(day,batch,inference=batch_inference(model,batch,max_tokens=1500,limit=2,sections=0,timeout=remaining),context_note=note,review=False)
+            part=analyze(day,batch,inference=batch_inference(model,batch,max_tokens=900,limit=2,sections=0,timeout=remaining),context_note=note,review=False)
         except (OfflineError,ValueError) as exc:
             reasons[str(exc)]+=1
             if str(exc)=='Offline time budget exceeded':

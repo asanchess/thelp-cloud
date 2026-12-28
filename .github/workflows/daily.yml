@@ -68,9 +68,9 @@ jobs:
       - name: Chats with the local model on this runner (no secrets)
         if: ${{ !inputs.checks_only && inputs.smoke != true }}
         continue-on-error: true
-        timeout-minutes: 100
+        timeout-minutes: 110
         env:
-          OFFLINE_BUDGET_MINUTES: ${{ vars.OFFLINE_BUDGET_MINUTES || '75' }}
+          OFFLINE_BUDGET_MINUTES: ${{ vars.OFFLINE_BUDGET_MINUTES || '85' }}
         run: python cloud_run.py --phase chats ${REPORT_DAY:+--date "$REPORT_DAY"}
       - name: Deliver to the owner only
         if: ${{ !inputs.checks_only }}

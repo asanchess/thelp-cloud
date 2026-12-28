@@ -213,7 +213,8 @@ def phase_collect(day,work):
     channels,chats=split_rows(rows)
     write_json(work/'channels.json',channels);write_json(work/'chats.json',chats)
     entry=state.data['days'].setdefault(day.isoformat(),{'parts':{}})
-    entry['collection']={'messages':len(rows),'chats':len({r['chat_id'] for r in rows}),'channel_posts':len(channels),'chat_messages':len(chats)}
+    day_rows=[r for r in rows if not r.get('context')]
+    entry['collection']={'messages':len(day_rows),'chats':len({r['chat_id'] for r in day_rows}),'channel_posts':len(channels),'chat_messages':sum(not r.get('context') for r in chats)}
     state.save()
     print(json.dumps({'collection_complete':True}),flush=True)
 
@@ -257,8 +258,9 @@ def assemble(day,work):
     if (work/'chat_digest.json').exists():chats=read_json(work/'chat_digest.json')
     else:
         rows=read_json(work/'chats.json')
-        chats={'waiting':waiting_replies(rows),'ai':None,'note':'Разбор чатов локальной моделью не завершился. Список «ждут ответа» собран кодом.',
-               'stats':{'chats':len({r['chat_id'] for r in rows}),'messages':len(rows),'focused':0}}
+        day_rows=[r for r in rows if not r.get('context')]
+        chats={'waiting':waiting_replies(rows),'dialogs':[],'ai':None,'note':'Разбор чатов локальной моделью не завершился. Список «ждут ответа» собран кодом.',
+               'stats':{'chats':len({r['chat_id'] for r in day_rows}),'messages':len(day_rows),'focused':0,'dialogs':0,'reviewed':0}}
     return {'date':day.isoformat(),'generated_at':dt.datetime.now(LOCAL).strftime('%d.%m.%Y, %H:%M'),
             'channels':channels,'chats':chats,'notes':notes}
 
