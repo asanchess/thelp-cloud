@@ -93,7 +93,7 @@ def message_urls(message):
     return list(dict.fromkeys(u.strip() for u in urls if isinstance(u,str) and u.strip()))[:20]
 
 
-async def collect(client, store, since, cutoff, skip_ids=()):
+async def collect(client, store, since, cutoff, skip_ids=(), context=20):
     """Collect exactly [since, cutoff) using Telegram's exclusive offset_date.
 
     Caller serializes collect and ack across processes. No partial snapshot on failure.
@@ -107,6 +107,7 @@ async def collect(client, store, since, cutoff, skip_ids=()):
         raise ValueError('Start must precede cutoff')
     skip=set(skip_ids)
     items = []
+    active=False
     async for dialog in client.iter_dialogs(limit=None):
         if dialog.id in skip:
             continue
@@ -136,5 +137,20 @@ async def collect(client, store, since, cutoff, skip_ids=()):
                 'mentioned':bool(getattr(message,'mentioned',False)),
                 'urls':message_urls(message) if kind=='channel' else [],
                 'sender_id':message.sender_id if kind == 'group' else None})
+            active=True
+        if kind=='private' and not is_bot and context and active:
+            # Earlier messages give the local model the tone and topic of an ongoing dialog.
+            # Marked as context: never counted, listed or treated as the report day's events.
+            async for message in client.iter_messages(dialog, limit=context, offset_date=since):
+                if message.date is None:
+                    continue
+                when = message.date.astimezone(UTC)
+                if when >= since:
+                    continue
+                items.append({'chat_id':dialog.id, 'chat_title':dialog.name or '', 'chat_type':kind,
+                    'chat_username':None, 'is_bot':False, 'message_id':message.id, 'timestamp':stamp(when),
+                    'text':message.message or '', 'outgoing':bool(message.out), 'reply_to_message_id':message.reply_to_msg_id,
+                    'mentioned':False, 'urls':[], 'sender_id':None, 'context':True})
+        active=False
     items.sort(key=lambda x:(x['timestamp'],x['chat_id'],x['message_id']))
     return store.save(since, cutoff, items)

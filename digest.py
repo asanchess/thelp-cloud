@@ -243,7 +243,8 @@ def waiting_replies(rows,limit=30):
     mention or answer the owner after his own last message in that group.
     """
     grouped=collections.defaultdict(list)
-    for r in rows:grouped[r['chat_id']].append(r)
+    for r in rows:
+        if not r.get('context'):grouped[r['chat_id']].append(r)
     found=[]
     for cid,items in grouped.items():
         items.sort(key=lambda r:(r['timestamp'],r['message_id']))
@@ -270,17 +271,17 @@ def waiting_replies(rows,limit=30):
 
 
 def focus_chat_rows(rows,context=2):
-    """Rows the local model reads: whole private dialogs, and in groups only what concerns the owner.
+    """Group rows the local model reads: only what concerns the owner, with two messages before it.
 
-    Group chatter that does not involve the owner is never passed to any model; it is only counted.
+    Private dialogs are reviewed whole in dialogs.py. Group chatter that does not involve the owner is
+    never passed to any model; it is only counted.
     """
     grouped=collections.defaultdict(list)
-    for r in rows:grouped[r['chat_id']].append(r)
+    for r in rows:
+        if r.get('chat_type')=='group' and not r.get('context'):grouped[r['chat_id']].append(r)
     kept=[]
     for items in grouped.values():
         items.sort(key=lambda r:(r['timestamp'],r['message_id']))
-        if items[0].get('chat_type')!='group':
-            kept.extend(items);continue
         mine={r['message_id'] for r in items if r['outgoing']}
         marks=set()
         for i,r in enumerate(items):
@@ -291,31 +292,63 @@ def focus_chat_rows(rows,context=2):
     return kept
 
 
-def analyze_chats(day,rows,folder,budget_minutes=None,analyzer=None):
-    """Waiting list always; local-model review when there is something to read and time allows."""
+def analyze_chats(day,rows,folder,budget_minutes=None,model_factory=None,group_analyzer=None):
+    """Waiting list always (code). Then, within the time budget and only on this runner:
+    every private dialog reviewed whole, and in groups what concerns the owner."""
+    from dialogs import dialog_rows,review_dialogs
+    day_rows=[r for r in rows if not r.get('context')]
     waiting=waiting_replies(rows)
     focused=focus_chat_rows(rows)
-    stats={'chats':len({r['chat_id'] for r in rows}),'messages':len(rows),'focused':len(focused)}
-    result={'waiting':waiting,'ai':None,'note':'','stats':stats}
-    if not focused:
+    dialogs=dialog_rows(rows)
+    stats={'chats':len({r['chat_id'] for r in day_rows}),'messages':len(day_rows),'focused':len(focused)+sum(sum(not r.get('context') for r in d) for d in dialogs.values()),
+           'dialogs':len(dialogs),'reviewed':0}
+    result={'waiting':waiting,'dialogs':[],'ai':None,'note':'','stats':stats}
+    if not focused and not dialogs:
         result['note']='Сообщений, которые касаются тебя, в чатах за день нет.'
         return result
-    if analyzer is None:
-        from offline_report import analyze_chats_light as analyzer
-    budget=budget_minutes if budget_minutes is not None else float(os.environ.get('OFFLINE_BUDGET_MINUTES','75') or 75)
+    budget=budget_minutes if budget_minutes is not None else float(os.environ.get('OFFLINE_BUDGET_MINUTES','85') or 85)
+    deadline=time.monotonic()+budget*60
+    if model_factory is None:
+        from offline_llm import LocalModel
+        model_factory=lambda:LocalModel(Path(folder)/'offline-model',context=16384)
+    if group_analyzer is None:
+        from offline_report import analyze_chats_light as group_analyzer
+    notes=[];log={'stage':'chat_ai_done'}
     try:
-        data=analyzer(day,focused,folder,deadline=time.monotonic()+budget*60)
-        result['ai']={k:data.get(k) for k in ('title','subtitle','highlights','actions','sections','sources')}
-        if data.get('skipped'):
-            result['note']=f'Локальная модель разобрала не всё: {data["skipped"]} сообщений не уместились по времени. Список «ждут ответа» собран кодом и полный.'
-        print(json.dumps({'stage':'chat_ai_done','parts':data.get('parts'),'skipped':data.get('skipped',0),
-                          'reasons':{safe_reason(k):v for k,v in (data.get('reasons') or {}).items()}}),flush=True)
+        with model_factory() as model:
+            if dialogs:
+                done,dstats=review_dialogs(day,rows,model,deadline,[w['chat'] for w in waiting])
+                result['dialogs']=done;stats['reviewed']=dstats['reviewed']
+                log['dialogs']={'total':dstats['dialogs'],'reviewed':dstats['reviewed'],'skipped':dstats['skipped'],
+                                'reasons':{safe_reason(k):v for k,v in dstats['reasons'].items()}}
+                if dstats['skipped']:notes.append(f'Не успел разобрать {dstats["skipped"]} из {dstats["dialogs"]} личных переписок.')
+            if focused:
+                if deadline-time.monotonic()<120:
+                    notes.append('На группы не хватило времени; упоминания тебя есть в списке «ждут ответа».')
+                else:
+                    data=group_analyzer(day,focused,folder,model=model,deadline=deadline,max_chars=4000)
+                    result['ai']={k:data.get(k) for k in ('title','subtitle','highlights','actions','sections','sources')}
+                    log['groups']={'parts':data.get('parts'),'skipped':data.get('skipped',0),
+                                   'reasons':{safe_reason(k):v for k,v in (data.get('reasons') or {}).items()}}
+                    if data.get('skipped'):notes.append(f'В группах не успел разобрать {data["skipped"]} сообщений.')
+            log['speed']=speed(getattr(model,'timings',[]))
     except Exception as exc:
         reason=safe_reason(exc)
         human='не хватило времени' if 'budget' in reason.lower() or 'request failed' in reason.lower() else 'локальная модель не справилась'
-        result['note']=f'Разбор чатов локальной моделью не получился ({human}). Список «ждут ответа» собран кодом и точен.'
-        print(json.dumps({'stage':'chat_ai_failed','error':type(exc).__name__,'reason':reason}),flush=True)
+        notes.append(f'Разбор чатов локальной моделью прервался ({human}). Список «ждут ответа» собран кодом и точен.')
+        log={'stage':'chat_ai_failed','error':type(exc).__name__,'reason':reason}
+    result['note']=' '.join(notes)
+    print(json.dumps(log),flush=True)
     return result
+
+
+def speed(timings):
+    """Numbers only, to tune the time budget from public logs."""
+    if not timings:return {}
+    seconds=sum(t.get('seconds',0) for t in timings)
+    usage=[t.get('usage') or {} for t in timings]
+    prompt=sum(int(u.get('prompt_tokens') or 0) for u in usage);completion=sum(int(u.get('completion_tokens') or 0) for u in usage)
+    return {'requests':len(timings),'seconds':round(seconds),'prompt_tokens':prompt,'completion_tokens':completion}
 
 
 # Fixed messages raised by this code. Only these are logged verbatim: the repository and its

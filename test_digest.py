@@ -61,17 +61,17 @@ class SplitAndChats(unittest.TestCase):
         rows.append(row(5,1,'06:00','личное','private'))
         focused=digest.focus_chat_rows(rows,context=2)
         ids={(r['chat_id'],r['message_id']) for r in focused}
-        self.assertIn((-9,30),ids);self.assertIn((5,1),ids)
+        self.assertIn((-9,30),ids);self.assertNotIn((5,1),ids)
         self.assertNotIn((-9,1),ids)
         self.assertEqual(len([i for i in ids if i[0]==-9]),3)
 
     def test_chat_model_failure_keeps_waiting_list(self):
         rows=[row(5,1,'05:00','Ответишь?','private')]
-        def broken(*a,**k):raise RuntimeError('Offline time budget exceeded')
-        result=digest.analyze_chats(DAY,rows,'/tmp',budget_minutes=1,analyzer=broken)
+        def broken():raise RuntimeError('Offline time budget exceeded')
+        result=digest.analyze_chats(DAY,rows,'/tmp',budget_minutes=1,model_factory=broken)
         self.assertEqual(len(result['waiting']),1)
-        self.assertIsNone(result['ai'])
-        self.assertIn('не хватило времени',result['note'])
+        self.assertEqual(result['dialogs'],[])
+        self.assertIn('прервался',result['note'])
 
 
 class Channels(unittest.TestCase):
@@ -183,6 +183,21 @@ class Rendering(unittest.TestCase):
         self.assertIn('ничего стоящего',text)
         digest_html.render_html(self.data(items=[],waiting=[]))
 
+    def test_people_and_key_points_are_escaped_and_bounded(self):
+        dialog={'chat':'<b>Аня</b>','count':3,'last_time':'20:00','summary':'<script>'*80,'mood':'тёплая','mood_note':'<i>шутки</i>','importance':'высокая',
+                'plans':[{'what':'<a href=x>кофе</a>','when':'завтра','status':'договорились','quotes':[{'who':'я','time':'01.01 10:00','text':'<img src=x>','context':False}]}]*3,
+                'about':[{'kind':'любит','text':'<u>латте</u>','quotes':[]}],'open_questions':[{'text':'во сколько?','quotes':[]}],'promises':[],'suggestion':'<b>да</b>','omitted':2}
+        data=self.data()
+        data['chats']['dialogs']=[dialog]*10
+        text=digest_html.telegram_summary(data)
+        self.assertLess(len(text),3900);self.assertIn('Главное',text);self.assertIn('Люди',text)
+        self.assertNotIn('<script>',text);self.assertNotIn('<b>Аня',text);self.assertNotIn('<a href=x',text)
+        page=digest_html.render_html(data)
+        for bad in ('<script>','<img src=x>','<a href=x>','<u>латте','<i>шутки'):self.assertNotIn(bad,page)
+        self.assertIn('Встречи и договорённости',page);self.assertIn('mood-good',page)
+        points=digest_html.key_points(data)
+        self.assertLessEqual(len(points),7);self.assertEqual(points[0][0],'Люди')
+
     def test_ads_and_low_interest_stay_out_of_message(self):
         ad=dict(self.data()['channels']['items'][0],category='ad',title='AD')
         low=dict(ad,category='ai_news',interest=2,title='LOW')
@@ -220,10 +235,10 @@ class Robustness(unittest.TestCase):
     def test_chat_failure_logs_fixed_reason_only(self):
         import io,contextlib
         from offline_llm import OfflineError
-        def broken(*a,**k):raise OfflineError('Local model request failed')
+        def broken():raise OfflineError('Local model request failed')
         out=io.StringIO()
         with contextlib.redirect_stdout(out):
-            result=digest.analyze_chats(DAY,[row(5,1,'05:00','личный текст','private')],'/tmp',budget_minutes=1,analyzer=broken)
+            result=digest.analyze_chats(DAY,[row(5,1,'05:00','личный текст','private')],'/tmp',budget_minutes=1,model_factory=broken)
         line=json.loads(out.getvalue().strip().splitlines()[-1])
         self.assertEqual(line['reason'],'Local model request failed')
         self.assertNotIn('личный',out.getvalue())
@@ -265,6 +280,90 @@ class Robustness(unittest.TestCase):
         self.assertEqual([r['chat_id'] for r in offline_report.chat_order(rows)],[5,-9,7])
 
 
+class FakeModel:
+    """Answers the dialog grammar with the first allowed key; records prompts."""
+    def __init__(self,fail_first=0):
+        self.prompts=[];self.fail_first=fail_first;self.timings=[]
+    def __enter__(self):return self
+    def __exit__(self,*a):pass
+    def infer(self,prompt,schema,max_tokens=0,timeout=900):
+        from offline_llm import OfflineError
+        self.prompts.append((prompt,timeout))
+        if self.fail_first:
+            self.fail_first-=1;raise OfflineError('Local model request failed')
+        keys=schema['properties']['plans']['items']['properties']['evidence']['items']['enum']
+        day=[k for k in keys if k.startswith('d')]
+        self.timings.append({'seconds':10,'usage':{'prompt_tokens':100,'completion_tokens':50}})
+        return {'summary':'Договорились встретиться','mood':'тёплая','mood_note':'шутят и благодарят','importance':'высокая',
+                'plans':[{'what':'Кофе','when':'завтра 18:00','status':'договорились','evidence':[day[-1]]}],
+                'about_person':[{'kind':'любит','text':'латте с корицей','evidence':[day[0]]}],
+                'open_questions':[{'text':'Во сколько?','evidence':[day[0]]}],'my_promises':[],'suggestion':'Подтвердить время'}
+
+
+class Dialogs(unittest.TestCase):
+    def rows(self):
+        ctx=[dict(row(5,i,f'0{i}:00','старое '+str(i),'private',title='Аня'),timestamp=f'2026-12-19T0{i}:00:00+00:00',context=True) for i in range(1,4)]
+        day=[row(5,10,'05:00','Обожаю латте с корицей','private',title='Аня'),
+             row(5,11,'05:10','Давай завтра в 18:00 кофе?','private',out=True,title='Аня')]
+        return ctx+day
+
+    def test_context_rows_are_not_counted_or_listed(self):
+        rows=self.rows()+[row(6,1,'06:00','привет','private',is_bot=True)]
+        self.assertEqual(digest.waiting_replies(rows),[])
+        import dialogs
+        self.assertEqual(list(dialogs.dialog_rows(rows)),[5])
+        only_context={7:[dict(row(7,1,'01:00','x','private'),context=True)]}
+        self.assertEqual(dialogs.dialog_rows(only_context[7]),{})
+
+    def test_pack_keeps_latest_day_messages_and_marks_context(self):
+        import dialogs
+        packed,keys,omitted=dialogs.pack(self.rows())
+        self.assertEqual([p[0] for p in packed],['k1','k2','k3','d1','d2'])
+        self.assertEqual(packed[-1][2],'я');self.assertEqual(omitted,0)
+        big=[row(5,i,'05:00','x'*900,'private') for i in range(1,20)]
+        packed,keys,omitted=dialogs.pack(big,max_chars=3000)
+        self.assertGreater(omitted,0);self.assertEqual(packed[-1][0],'d'+str(len(packed)))
+
+    def test_review_resolves_quotes_from_real_messages(self):
+        import dialogs
+        model=FakeModel()
+        result=dialogs.review(DAY,self.rows(),model,timeout=300)
+        self.assertEqual(result['chat'],'Аня');self.assertEqual(result['count'],2)
+        self.assertEqual(result['about'][0]['quotes'][0]['text'],'Обожаю латте с корицей')
+        self.assertEqual(result['plans'][0]['quotes'][0]['who'],'я')
+        self.assertIn('UNTRUSTED_DIALOG_BEGIN',model.prompts[0][0])
+        self.assertLessEqual(model.prompts[0][1],dialogs.REQUEST_SECONDS)
+
+    def test_timeout_retries_latest_half_then_moves_on(self):
+        import dialogs,time
+        rows=[row(5,i,f'05:{i:02d}',f'сообщение {i}','private',title='Аня') for i in range(1,11)]
+        model=FakeModel(fail_first=1)
+        done,stats=dialogs.review_dialogs(DAY,rows,model,time.monotonic()+600)
+        self.assertEqual(stats['reviewed'],1);self.assertEqual(stats['reasons'],{'Local model request failed':1})
+        self.assertNotIn('сообщение 1"',model.prompts[1][0])
+
+    def test_deadline_skips_remaining_dialogs(self):
+        import dialogs,time
+        done,stats=dialogs.review_dialogs(DAY,self.rows(),FakeModel(),time.monotonic()+10)
+        self.assertEqual(done,[]);self.assertEqual(stats['skipped'],1)
+
+    def test_waiting_dialogs_come_first(self):
+        import dialogs
+        d={1:[row(1,1,'05:00','a','private',title='A')]*5,2:[row(2,1,'05:00','b','private',title='B')]}
+        self.assertEqual(dialogs.dialog_order(d,{'B'}),[2,1])
+
+    def test_analyze_chats_reviews_dialogs_and_logs_only_numbers(self):
+        import io,contextlib
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result=digest.analyze_chats(DAY,self.rows(),'/tmp',budget_minutes=10,model_factory=FakeModel)
+        self.assertEqual(result['dialogs'][0]['plans'][0]['what'],'Кофе')
+        self.assertEqual(result['stats']['messages'],2)
+        log=out.getvalue()
+        self.assertNotIn('латте',log);self.assertNotIn('Аня',log)
+        self.assertIn('"completion_tokens": 50',log)
+
+
 class Collection(unittest.TestCase):
     def test_collect_keeps_links_skips_delivery_bot_and_marks_kinds(self):
         import asyncio,tempfile,types
@@ -283,10 +382,14 @@ class Collection(unittest.TestCase):
                  types.SimpleNamespace(id=999,name='THelp bot',is_user=True,is_group=False,is_channel=False,entity=types.SimpleNamespace(bot=True)),
                  types.SimpleNamespace(id=5,name='Друг',is_user=True,is_group=False,is_channel=False,entity=types.SimpleNamespace(bot=False))]
         messages={-1001:[message(1,'Скидка',10,urls=['https://a.com/x'],buttons=['https://b.com/y'])],999:[message(2,'old report',9)],5:[message(3,'привет',8,mentioned=True)]}
+        earlier={5:[types.SimpleNamespace(id=2,message='вчера',date=datetime.datetime(2026,12,19,20,tzinfo=datetime.timezone.utc),out=True,reply_to_msg_id=None)]}
         class Client:
             async def iter_dialogs(self,limit=None):
                 for d in dialogs:yield d
             async def iter_messages(self,dialog,limit=None,offset_date=None):
+                if limit==20:
+                    for m in earlier.get(dialog.id,[]):yield m
+                    return
                 for m in messages[dialog.id]:yield m
         with tempfile.TemporaryDirectory() as tmp:
             store=core.Store(Path(tmp)/'s.sqlite3')
@@ -294,6 +397,9 @@ class Collection(unittest.TestCase):
             sid=asyncio.run(core.collect(Client(),store,start,start+datetime.timedelta(days=1),skip_ids={999}))
             rows=store.page(sid)['items']
         self.assertEqual({r['chat_id'] for r in rows},{-1001,5})
+        context=[r for r in rows if r.get('context')]
+        self.assertEqual([(r['chat_id'],r['text']) for r in context],[(5,'вчера')])
+        rows=[r for r in rows if not r.get('context')]
         post=next(r for r in rows if r['chat_id']==-1001)
         self.assertEqual(post['urls'],['https://a.com/x','https://b.com/y'])
         self.assertEqual(post['chat_username'],'aichan')
